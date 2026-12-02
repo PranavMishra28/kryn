@@ -14,3 +14,4 @@ What problem does this fix, and what behavior changes?
 - [ ] No credentials, private traces or model weights are included.
 - [ ] Documentation matches the actual behavior and supported scope.
 - [ ] A release proposal includes final-artifact qualification, not only CI.
+- [ ] I ran `make check` myself and pasted its output above.

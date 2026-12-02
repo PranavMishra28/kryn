@@ -54,4 +54,14 @@ You do not need a model running to help. Useful places to start:
 - **Research candidates.** Changes to prompts, context, tools or agent behavior start as a [research candidate](https://github.com/PranavMishra28/kryn/issues/new?template=research_candidate.yml) and run as matched pairs under [research/PROTOCOL.md](research/PROTOCOL.md). A cleanly measured rejection is a welcome result.
 - **Questions and setups** go to [Discussions](https://github.com/PranavMishra28/kryn/discussions).
 
+## AI-assisted contributions
+
+Using an AI assistant is fine. The pull request still has to meet the same bar as any other:
+
+- Run `make check` yourself and paste what it printed. "Not runnable in this environment" means the pull request isn't ready yet.
+- Every hash, date, number and path has to be real. Manifests come from the repository's own tools, never typed in, and a preregistration carries the date it was actually committed.
+- Read the issue first. Several issues ask for a proposal comment before any code.
+
+Pull requests that miss these are closed with a note, and you're welcome to open a new one.
+
 Pull requests follow the [template](.github/PULL_REQUEST_TEMPLATE.md): what changed, the commands you ran and what they printed, and any limits that remain. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
