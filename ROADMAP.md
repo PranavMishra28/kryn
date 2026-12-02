@@ -26,16 +26,17 @@ Collected from the [research protocol](research/PROTOCOL.md) and [evaluation gui
 Each milestone is a [GitHub milestone](https://github.com/PranavMishra28/kryn/milestones) with its issues.
 
 1. **[v1.0.1: launchable on today's Macs](https://github.com/PranavMishra28/kryn/milestone/1).** Done: [v1.0.1](https://github.com/PranavMishra28/kryn/releases/tag/v1.0.1) shipped the security fixes (#250) and the newer-Chrome fix (#256) after a full owner qualification.
-2. **[More Macs](https://github.com/PranavMishra28/kryn/milestone/2).** A shareable results block (#257), a 32 to 36 GB profile (#258), 27B-class models on 64 GB+ (#259), a real demo (#260), the oMLX port (#248, #252).
+2. **[More Macs](https://github.com/PranavMishra28/kryn/milestone/2).** A shareable results block (#257), a 32 to 36 GB profile (#258), 27B-class models on 64 GB+ (#259), a real demo (#260), and the oMLX port collision (#248). The clearer port error (#252) is done, fixed by an outside contributor in #275.
 3. **[Benchmarks anyone can rerun](https://github.com/PranavMishra28/kryn/milestone/3).** One-command Terminal-Bench reruns (#261), a results table that accepts PRs (#262), community development tasks (#263), docs checks (#253). The sealed holdout comes after these, written by people who have never seen the candidate.
-4. **[Research ladder](https://github.com/PranavMishra28/kryn/milestone/4).** One mechanism at a time: context selection (#264, with #247 as the open candidate), verifier-driven repair (#265), continuity (#266), adaptive reasoning (#267), cross-project memory (#268, after #249), and test integrity (#269).
+4. **[Research ladder](https://github.com/PranavMishra28/kryn/milestone/4).** One mechanism at a time: context selection (#264, with #247 as the open candidate), verifier-driven repair (#265), continuity (#266), adaptive reasoning (#267), cross-project memory (#268, after #249), and test integrity (#269), with the [false-completion index](research/FALSE_COMPLETIONS.md) as its starting evidence.
 5. **[Frontier comparison](https://github.com/PranavMishra28/kryn/milestone/5).** Gate 8. Opens once gates 2 to 5 have results worth comparing.
 
 ## How to help
 
-- **Without a 48 GB Mac:** #262 (results table), #253 (docs anchors), #263 (task format), #252 (port message). These need Python and `make check`, not a model.
+- **Without a 48 GB Mac:** #262 (results table), #253 (docs anchors), #263 (task format), #278 (Chrome 158 note). These need Python and `make check`, not a model.
 - **With a supported Mac:** #257 and the [hardware thread](https://github.com/PranavMishra28/kryn/discussions/254); a rerun of #261; a recording for #260.
 - **With 32 to 36 GB or 64 GB+:** #258 or #259. Results from machines that aren't the maintainer's are the scarcest thing this project has.
+- **To write a task KRYN has never seen:** the [holdout call](https://github.com/PranavMishra28/kryn/discussions/273). Reply there with a category and rough size, and never post the task itself publicly.
 - **With an idea about agent behavior:** a [research candidate](https://github.com/PranavMishra28/kryn/issues/new?template=research_candidate.yml) under the rung it belongs to.
 
 ## What won't change
