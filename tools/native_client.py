@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import stat
@@ -22,6 +23,42 @@ BINARY = ROOT / "opencode/2.0.10/package/bin/opencode"
 MODEL_ID = "Qwen3.5-9B-6bit"
 SHELL_SHIM = Path(__file__).absolute().with_name("native-shell")
 SHELL_SHIM_BYTES = b'#!/bin/sh\nexec "${LOCALAI_SHELL_PYTHON:?missing owned interpreter}" -B "${LOCALAI_SHELL_HELPER:?missing owned helper}" --guarded-shell "$@"\n'
+
+RUNTIME_HOST = "127.0.0.1"
+LEGACY_RUNTIME_PORT = 8000
+
+
+def runtime_port(profile):
+    port = profile.get("runtime_port", LEGACY_RUNTIME_PORT)
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise RuntimeError("Profile runtime_port must be an integer between 1024 and 65535")
+    return port
+
+
+def runtime_url(port):
+    return f"http://{RUNTIME_HOST}:{port}"
+
+
+def opencode_template(project, port):
+    return json.loads((project / "setup/opencode.template.json").read_text()
+                      .replace("__INFERENCE_BASE_URL__", runtime_url(port) + "/v1"))
+
+
+def configured_runtime(config):
+    provider = config["providers"]["local"]
+    model = provider["models"]["qwen"]
+    base_url = provider["settings"]["baseURL"]
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})/v1", base_url) if isinstance(base_url, str) else None
+    if match is None:
+        raise RuntimeError("Managed inference must use an explicit loopback port at /v1")
+    origin = runtime_url(runtime_port({"runtime_port": int(match[1])}))
+    if any(item.get("settings", {}).get("baseURL") != base_url for item in (model, *model.get("variants", []))):
+        raise RuntimeError("Managed model and variants must use the provider's loopback endpoint")
+    return origin
+
+
+RUNTIME_PORT = runtime_port(json.loads((PROJECT / "setup/accepted-profile.json").read_text()))
+RUNTIME = runtime_url(RUNTIME_PORT)
 
 
 def product_plugin_files(project):
@@ -305,6 +342,15 @@ def guarded_shell(args):
 def owned_config():
     path = ROOT / "xdg/config/opencode/opencode.json"
     return json.loads(path.read_text())
+
+
+def installed_runtime():
+    try:
+        config = owned_config()
+    except FileNotFoundError:
+        # Standalone probes also support installs that predate a KRYN client.
+        return runtime_url(LEGACY_RUNTIME_PORT)
+    return configured_runtime(config)
 
 
 def environment(config=None):

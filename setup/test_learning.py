@@ -129,7 +129,7 @@ class LearningTests(unittest.TestCase):
 
         errors = io.StringIO()
         with redirect_stderr(errors), patch.object(learning.http.client, 'HTTPConnection', Connection):
-            with learning.InferenceRelay('test-model', max_tokens=1) as relay:
+            with learning.InferenceRelay('test-model', max_tokens=1, runtime='http://127.0.0.1:18000') as relay:
                 client = real_connection('127.0.0.1', relay.port, timeout=2)
                 client.request('POST', '/v1/chat/completions', json.dumps({
                     'model': 'test-model', 'max_tokens': 1, 'messages': []}))

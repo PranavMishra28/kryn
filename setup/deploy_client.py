@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 import setup
+from native_client import LEGACY_RUNTIME_PORT, configured_runtime, runtime_url
 
 
 def sha(data):
@@ -53,11 +54,15 @@ def main():
     config = json.loads(config_path.read_text()) if config_path.is_file() else {}
     if not args.plan_json and config.get("providers", {}).get("local", {}).get("models", {}).get("qwen", {}).get("modelID") != model:
         raise RuntimeError("Owned OpenCode config disagrees with the chosen profile")
+    endpoint = runtime_url(setup.runtime_port(profile))
     plugin_dir = setup.plugin_directory(root)
     if not args.plan_json:
-        configured = [item.get("package") for item in config.get("plugins", []) if isinstance(item, dict)]
-        if configured != [str(plugin_dir)]:
+        plugins = [item for item in config.get("plugins", []) if isinstance(item, dict)]
+        if [item.get("package") for item in plugins] != [str(plugin_dir)]:
             raise RuntimeError("Owned OpenCode plugin reference differs from this client; use the verified package installer for an unchanged older config, or review and restore a customized config before retrying")
+        plugin_endpoint = plugins[0].get("options", {}).get("inferenceBaseURL", runtime_url(LEGACY_RUNTIME_PORT) + "/v1")
+        if configured_runtime(config) != endpoint or plugin_endpoint != endpoint + "/v1":
+            raise RuntimeError("Owned OpenCode endpoint disagrees with the chosen profile")
     marker = root / profile["model_parent"] / model / ".localai-download.json"
     setup.check_destination(marker, setup.encode({key: profile[key] for key in ("repository", "revision")}))
     if not marker.is_file():
@@ -66,17 +71,13 @@ def main():
              "setup/opencode.template.json", "setup/AGENTS.md"]
     contents = {name: (source / name).read_bytes() for name in names}
     contents.update({"plugin/" + name: data for name, data in setup.plugin_files().items()})
-    contents["tools/native_client.py"] = pin_constant(contents["tools/native_client.py"], "MODEL_ID", model)
+    for name, value in (("MODEL_ID", model), ("RUNTIME_PORT", setup.runtime_port(profile))):
+        contents["tools/native_client.py"] = pin_constant(contents["tools/native_client.py"], name, value)
     for name, value in (("REVISION", profile["revision"]), ("REPOSITORY", profile["repository"]),
                         ("MODEL_PARENT", profile["model_parent"]), ("MEMORY_GIB", profile["memory_gib"]),
                         ("SERVER_CONTEXT", setup.model_settings(profile)["models"][model]["max_context_window"])):
         contents["tools/localai.py"] = pin_constant(contents["tools/localai.py"], name, value)
-    template = json.loads(contents["setup/opencode.template.json"])
-    template["providers"]["local"]["models"]["qwen"].update(modelID=model, name=model)
-    for item in template["plugins"]:
-        if isinstance(item, dict):
-            item["options"]["modelID"] = model
-    contents["setup/opencode.template.json"] = setup.encode(template).encode()
+    contents["setup/opencode.template.json"] = setup.encode(setup.profile_template(profile)).encode()
     contents["setup/install-profile.json"] = setup.encode(profile).encode()
     contents["setup/runtime-profile.json"] = setup.encode({"global": setup.runtime_settings(root, profile),
                                                            "model": setup.model_settings(profile)}).encode()

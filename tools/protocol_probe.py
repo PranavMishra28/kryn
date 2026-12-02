@@ -492,7 +492,7 @@ def self_check():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-check", action="store_true")
-    p.add_argument("--base-url", default="http://127.0.0.1:8000")
+    p.add_argument("--base-url", help="Defaults to the installed KRYN runtime, or port 8000 for a standalone probe")
     p.add_argument("--model")
     p.add_argument("--runs-dir", type=Path)
     p.add_argument("--mode", choices=("smoke", "stream"), default="smoke")
@@ -507,6 +507,9 @@ def main():
         self_check()
         return 0
     try:
+        if args.base_url is None:
+            from native_client import installed_runtime
+            args.base_url = installed_runtime()
         endpoint(args.base_url)
         if not args.model or not args.runs_dir:
             raise ValueError("--model and --runs-dir are required")
@@ -516,7 +519,7 @@ def main():
             raise ValueError("--cancel-after requires stream mode and 0 < cancel-after < timeout")
         if args.mode == "stream" and (args.extra_checks or args.image):
             raise ValueError("--extra-checks and --image require smoke mode")
-    except ValueError as e:
+    except (RuntimeError, ValueError) as e:
         p.error(str(e))
     args.runs_dir.mkdir(parents=True, exist_ok=True)
     folder = args.runs_dir / ("protocol-" + dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8])

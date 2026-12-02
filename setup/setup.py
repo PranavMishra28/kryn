@@ -28,7 +28,7 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from native_client import product_plugin_files
+from native_client import RUNTIME_HOST, opencode_template, product_plugin_files, runtime_port, runtime_url
 GIB = 1024 ** 3
 DMG_URL = "https://github.com/jundot/omlx/releases/download/v0.6.4/oMLX-0.6.4-macos26-27.dmg"
 DMG_MIRROR_URL = "https://downloads.sourceforge.net/project/omlx.mirror/v0.6.4/oMLX-0.6.4-macos26-27.dmg"
@@ -37,8 +37,9 @@ CLI_URL = "https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-ar
 CLI_SHA = "acb2f84e60c47a2437d6316c173250fa0a3f6af6ac9e55dadf7538996f49d84d6f3763222c639e690ce5398438804ef605b92ba763e5fc9531d4924288ada5dd"
 def load_profile(path=None):
     profile = json.loads(Path(path or HERE / "accepted-profile.json").read_text())
-    if not isinstance(profile, dict) or set(profile) - {"repository", "revision", "memory_gib", "files", "model_parent"}:
-        raise RuntimeError("Profile must contain repository, revision, memory_gib, files and optional model_parent")
+    if not isinstance(profile, dict) or set(profile) - {"repository", "revision", "memory_gib", "files", "model_parent", "runtime_port"}:
+        raise RuntimeError("Profile must contain repository, revision, memory_gib, files and optional model_parent and runtime_port")
+    runtime_port(profile)
     profile = {**profile, "model_parent": profile.get("model_parent", "models")}
     def relative(value):
         return (isinstance(value, str) and value and not Path(value).is_absolute()
@@ -199,6 +200,16 @@ def plugin_directory(root):
     return root / "plugins" / hashlib.sha256(b''.join(files[name] for name in sorted(files))).hexdigest()[:16]
 
 
+def profile_template(profile):
+    cfg = opencode_template(HERE.parent, runtime_port(profile))
+    selected = model_id(profile)
+    cfg["providers"]["local"]["models"]["qwen"].update(modelID=selected, name=selected)
+    for item in cfg["plugins"]:
+        if isinstance(item, dict):
+            item["options"]["modelID"] = selected
+    return cfg
+
+
 def render(root, node, profile=None):
     profile = profile or load_profile()
     def substitute(value):
@@ -212,13 +223,7 @@ def render(root, node, profile=None):
         if isinstance(value, dict):
             return {key: substitute(item) for key, item in value.items()}
         return value
-    cfg = substitute(json.loads((HERE / "opencode.template.json").read_text()))
-    selected = model_id(profile)
-    cfg["providers"]["local"]["models"]["qwen"].update(modelID=selected, name=selected)
-    for item in cfg["plugins"]:
-        if isinstance(item, dict):
-            item["options"]["modelID"] = selected
-    return cfg
+    return substitute(profile_template(profile))
 
 
 def desktop_config(cfg, root):
@@ -233,9 +238,10 @@ def desktop_config(cfg, root):
 
 def runtime_settings(root, profile=None):
     profile = profile or load_profile()
-    return {"version": "1.0", "server": {"host": "127.0.0.1", "port": 8000,
+    port = runtime_port(profile)
+    return {"version": "1.0", "server": {"host": RUNTIME_HOST, "port": port,
             "auto_start_on_launch": False,
-            "cors_origins": ["http://127.0.0.1:8000", "http://localhost:8000"]},
+            "cors_origins": [runtime_url(port), f"http://localhost:{port}"]},
             "model": {"model_dirs": [str(root / profile["model_parent"])],
             "model_fallback": False}, "scheduler": {"max_concurrent_requests": 1},
             "memory": {"prefill_memory_guard": True, "memory_guard_tier": "custom",
@@ -467,10 +473,11 @@ def main():
         if subprocess.run(["/usr/bin/pgrep", "-x", "oMLX"], stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL).returncode == 0:
             raise RuntimeError("oMLX is running; quit it before preparing runtime configuration")
+        port = runtime_port(profile)
         with socket.socket() as probe:
             probe.settimeout(0.5)
-            if probe.connect_ex(("127.0.0.1", 8000)) == 0:
-                raise RuntimeError("Port 8000 is occupied; review before configuring a runtime")
+            if probe.connect_ex((RUNTIME_HOST, port)) == 0:
+                raise RuntimeError(f"Port {port} is occupied; review before configuring a runtime")
         for path, text in files.items():
             check_destination(path, text)
         check_model_download_space(home, model_dir, profile)

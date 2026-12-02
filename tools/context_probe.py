@@ -583,7 +583,7 @@ def self_check():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-check", action="store_true")
-    p.add_argument("--base-url", default="http://127.0.0.1:8000")
+    p.add_argument("--base-url", help="Defaults to the installed KRYN runtime, or port 8000 for a standalone probe")
     p.add_argument("--model")
     p.add_argument("--variant", choices=("fast", "think"), default="think")
     p.add_argument("--count-offset", type=int, default=0,
@@ -605,6 +605,9 @@ def main():
         self_check()
         return 0
     try:
+        if args.base_url is None:
+            from native_client import installed_runtime
+            args.base_url = installed_runtime()
         protocol.endpoint(args.base_url)
         args.input_tokens = [int(x) for x in args.input_tokens.split(",")]
         if not args.model or not args.runs_dir:
@@ -633,7 +636,7 @@ def main():
             raise ValueError("warning-samples must be 1..10")
         if not -8 <= args.count_offset <= 8:
             raise ValueError("count offset must be within -8..8")
-    except ValueError as e:
+    except (RuntimeError, ValueError) as e:
         p.error(str(e))
     args.runs_dir.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex

@@ -19,6 +19,8 @@ import time
 from urllib.parse import quote
 
 from native_client import BINARY, MODEL_ID, PROJECT, ROOT, NativeServer, owned_config, product_plugin_files
+from native_client import configured_runtime, installed_runtime, runtime_port, runtime_url
+from localai import private_json, verify_release
 from protocol_probe import memory_snapshot, request as protocol_request
 from context_probe import ResourceGuard, resources, summarize_resources
 from acceptance_controller import AcceptanceController, CommandCheck, Requirement
@@ -29,8 +31,9 @@ EXA_TOOLS = {"search_web_fetch_exa", "search_web_search_advanced_exa", "search_w
 
 class NativeResourceGuard:
     """Resource sampling only; the main thread owns all native HTTP/control calls."""
-    def __init__(self, folder, samples, warning_samples=2):
+    def __init__(self, folder, samples, warning_samples=2, *, runtime=None):
         self.samples = samples
+        self.runtime = runtime if runtime is not None else installed_runtime()
         self.guard = ResourceGuard(512 * 1024**2, warning_samples)
         self.cancel, self.stop = threading.Event(), threading.Event()
         self.log = (folder / "resources.jsonl").open("x")
@@ -39,7 +42,7 @@ class NativeResourceGuard:
 
     def sample(self):
         try:
-            item = resources("http://127.0.0.1:8000")
+            item = resources(self.runtime)
         except Exception as error:
             item = {"unavailable": type(error).__name__}
         reason = self.guard.check(item)
@@ -102,8 +105,9 @@ def guarded_communicate(child, prompt, timeout, cancel):
             first = False
 
 
-def runtime_is_idle(folder, label, timeout=3, model_id=MODEL_ID, guard_gib=None):
-    response = protocol_request("http://127.0.0.1:8000", folder, label, "/api/status", timeout=timeout)
+def runtime_is_idle(folder, label, timeout=3, model_id=MODEL_ID, guard_gib=None, *, runtime=None):
+    base = runtime if runtime is not None else installed_runtime()
+    response = protocol_request(base, folder, label, "/api/status", timeout=timeout)
     state = response.get("json") or {}
     return (response.get("http_status") == 200 and not response.get("transport_error")
             and state.get("default_model") == model_id
@@ -112,7 +116,7 @@ def runtime_is_idle(folder, label, timeout=3, model_id=MODEL_ID, guard_gib=None)
 
 
 def settle_owned_sessions(server, root_id, workspace, folder, interrupt=False, cancel=None,
-                          model_id=MODEL_ID, guard_gib=None):
+                          model_id=MODEL_ID, guard_gib=None, *, runtime=None):
     """Metadata-first bounded traversal. Never interrupt unrelated native sessions."""
     result = {"interrupt_requested": interrupt, "verified_sessions": [], "interrupts": [], "idle": False}
     deadline, quiet, sent, previous = time.monotonic() + 30, 0, set(), None
@@ -170,7 +174,8 @@ def settle_owned_sessions(server, root_id, workspace, folder, interrupt=False, c
             active = request("GET", "/api/session/active")["data"]
             if not isinstance(active, dict):
                 raise RuntimeError("Unexpected native active-session response")
-            runtime_idle = runtime_is_idle(folder, f"{label}-{attempt:03}", remaining(), model_id, guard_gib)
+            runtime_idle = runtime_is_idle(folder, f"{label}-{attempt:03}", remaining(), model_id, guard_gib,
+                                           runtime=runtime)
             good = not found.intersection(active) and runtime_idle and found == previous
             quiet = quiet + 1 if good else 0
             result["active_owned_sessions"] = sorted(found.intersection(active))
@@ -211,13 +216,14 @@ def run_guarded_cli(child, prompt, timeout, monitor, server, session_id, workspa
         try:
             report["owned_settlement"] = settle_owned_sessions(
                 server, session_id, workspace, folder, interrupt=cause is not None, cancel=monitor.cancel,
-                model_id=model_id, guard_gib=guard_gib)
+                model_id=model_id, guard_gib=guard_gib, runtime=monitor.runtime)
             if cause is None and report["owned_settlement"].get("resource_abort"):
                 intervention("resource_guard")
         except KeyboardInterrupt:
             intervention("operator_interrupt")
             report["owned_settlement"] = settle_owned_sessions(server, session_id, workspace, folder,
-                                                                interrupt=True, model_id=model_id, guard_gib=guard_gib)
+                                                                interrupt=True, model_id=model_id, guard_gib=guard_gib,
+                                                                runtime=monitor.runtime)
             raise
         finally:
             # This handle belongs to this invocation's native CLI, never the model runtime.
@@ -716,9 +722,11 @@ def guard_self_check():
              "listener_processes": [{"pid": 42, "phys_footprint_bytes": 100}]}
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        monitor = NativeResourceGuard(folder, [])
-        with patch(__name__ + ".resources", return_value=green), patch.object(time, "sleep", lambda _: None):
+        runtime = "http://127.0.0.1:18000"
+        monitor = NativeResourceGuard(folder, [], runtime=runtime)
+        with patch(__name__ + ".resources", return_value=green) as sample, patch.object(time, "sleep", lambda _: None):
             monitor.start()
+            assert all(call.args == (runtime,) for call in sample.call_args_list)
             assert monitor.preflight_passed and len(monitor.samples) == 3
             with patch(__name__ + ".resources", return_value={**green, "pressure_level": 2}):
                 monitor.sample()
@@ -729,7 +737,7 @@ def guard_self_check():
         assert not monitor.watcher.is_alive() and monitor.log.closed
         assert summarize_resources(monitor.samples)["warning_or_critical_observed"]
         (folder / "daily").mkdir()
-        daily = NativeResourceGuard(folder / "daily", [], warning_samples=None)
+        daily = NativeResourceGuard(folder / "daily", [], warning_samples=None, runtime=runtime)
         with patch(__name__ + ".resources", return_value={**green, "pressure_level": 2}), patch.object(time, "sleep", lambda _: None):
             daily.start()
             daily.sample()
@@ -792,6 +800,7 @@ def guard_self_check():
                 except KeyboardInterrupt as error:
                     assert str(error) == "offline operator"
                 assert settle.call_args.kwargs["interrupt"] and report["owned_cli_exited"]
+                assert settle.call_args.kwargs["runtime"] == runtime
                 assert report["operator_interventions"] == int(isinstance(outcome, KeyboardInterrupt))
                 assert report["automatic_interventions"] == int(not isinstance(outcome, KeyboardInterrupt))
                 assert not report.get("completed")
@@ -975,12 +984,14 @@ def self_check():
     assert candidate["providers"]["local"]["models"]["qwen"]["modelID"] == "Qwen3.8-27B-oQ5e-mtp"
     assert candidate["providers"]["local"]["models"]["qwen"]["limit"] == {"context": 24576, "output": 4096}
     assert candidate["plugins"][0]["options"]["modelID"] == "Qwen3.8-27B-oQ5e-mtp"
+    runtime = "http://127.0.0.1:18000"
     with patch(__name__ + ".protocol_request", return_value={"http_status": 200, "json": {
         "default_model": "Qwen3.8-27B-oQ5e-mtp", "model_memory_max": 27 * 1024**3,
-        "active_requests": 0, "waiting_requests": 0}}):
-        assert runtime_is_idle(Path("/tmp"), "offline", model_id="Qwen3.8-27B-oQ5e-mtp", guard_gib=27)
-        assert not runtime_is_idle(Path("/tmp"), "offline", model_id=MODEL_ID, guard_gib=27)
-        assert not runtime_is_idle(Path("/tmp"), "offline", model_id="Qwen3.8-27B-oQ5e-mtp", guard_gib=24)
+        "active_requests": 0, "waiting_requests": 0}}) as request:
+        assert runtime_is_idle(Path("/tmp"), "offline", model_id="Qwen3.8-27B-oQ5e-mtp", guard_gib=27, runtime=runtime)
+        assert not runtime_is_idle(Path("/tmp"), "offline", model_id=MODEL_ID, guard_gib=27, runtime=runtime)
+        assert not runtime_is_idle(Path("/tmp"), "offline", model_id="Qwen3.8-27B-oQ5e-mtp", guard_gib=24, runtime=runtime)
+        request.assert_called_with(runtime, Path("/tmp"), "offline", "/api/status", timeout=3)
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp) / "workspace"
         workspace.mkdir()
@@ -1171,6 +1182,14 @@ def main():
         ap.error(str(error))
     folder = run / "evidence" / args.stage
     config = copy.deepcopy(owned_config())
+    try:
+        release = Path(verify_release(current=False)["directory"])
+        runtime = runtime_url(runtime_port(private_json(release / "setup/install-profile.json")))
+        configured = configured_runtime(config)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        ap.error(str(error))
+    if configured != runtime:
+        ap.error("Managed inference endpoint differs from the installed profile")
     if args.arm == "native":
         config = native_control_config(config)
     elif args.arm == "guidance":
@@ -1212,7 +1231,8 @@ def main():
         {"action": "external_directory", "resource": "*", "effect": "deny"},
     ]
     allow_fixture_browser(config)
-    audit_options = {"log": str(folder / "inference.jsonl"), "expectedModelID": model_id}
+    audit_options = {"log": str(folder / "inference.jsonl"), "expectedModelID": model_id,
+                     "inferenceBaseURL": runtime + "/v1"}
     if ready_tools:
         audit_options["readyTools"] = True
     audit_plugin, audit_hashes = snapshot_audit_plugin(folder)
@@ -1250,14 +1270,16 @@ def main():
     def sample_resources():
         with (folder / "resources.jsonl").open("x") as resource_log:
             while True:
-                item = resources("http://127.0.0.1:8000")
+                item = resources(runtime)
                 samples.append(item)
                 resource_log.write(json.dumps(item) + "\n")
                 resource_log.flush()
                 if sampling_stop.wait(5):
                     break
     sampler = threading.Thread(target=sample_resources, daemon=True)
-    monitor = NativeResourceGuard(folder, samples, None if args.daily_use_guard else 2) if (args.guard_resources or args.daily_use_guard) else None
+    monitor = None
+    if args.guard_resources or args.daily_use_guard:
+        monitor = NativeResourceGuard(folder, samples, None if args.daily_use_guard else 2, runtime=runtime)
     if monitor is None:
         sampler.start()
     else:
@@ -1301,7 +1323,7 @@ def main():
             if not report["audit_plugin_active_before"]:
                 raise RuntimeError("Frozen audit plugin is not active before prompting")
             if args.replacement_model_id:
-                catalog = protocol_request("http://127.0.0.1:8000", folder, "replacement-model-catalog",
+                catalog = protocol_request(runtime, folder, "replacement-model-catalog",
                                            "/v1/models", timeout=3)
                 matches = [row for row in (catalog.get("json") or {}).get("data", [])
                            if row.get("id") == model_id]
@@ -1332,11 +1354,11 @@ def main():
                 if session["id"] in server.request("GET", "/api/session/active", timeout=3)["data"]:
                     raise RuntimeError("Owned session is already active; no prompt sent")
                 if not runtime_is_idle(folder, "guard-idle-before", model_id=model_id,
-                                       guard_gib=args.replacement_guard_gib):
+                                       guard_gib=args.replacement_guard_gib, runtime=runtime):
                     raise RuntimeError("Expected model runtime is not idle; no prompt sent")
                 monitor.start()
                 if not runtime_is_idle(folder, "guard-idle-after-preflight", model_id=model_id,
-                                       guard_gib=args.replacement_guard_gib):
+                                       guard_gib=args.replacement_guard_gib, runtime=runtime):
                     raise RuntimeError("Expected runtime became busy during resource preflight; no prompt sent")
             controller = AcceptanceController(
                 server, session["id"], workspace, folder / "managed-acceptance.json",
@@ -1394,7 +1416,7 @@ def main():
                 report["managed_settlement"] = settle_owned_sessions(
                     server, session["id"], workspace, folder,
                     interrupt=monitor.cancel.is_set(), cancel=monitor.cancel,
-                    model_id=model_id, guard_gib=args.replacement_guard_gib)
+                    model_id=model_id, guard_gib=args.replacement_guard_gib, runtime=runtime)
                 cli_completed &= report["managed_settlement"].get("idle", False)
             events = [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines() if line.strip()]
             event_session_ids = {event["sessionID"] for event in events if event.get("sessionID")}

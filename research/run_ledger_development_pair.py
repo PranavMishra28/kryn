@@ -15,6 +15,7 @@ from agent_grade_barrier import run_candidate_to_grader
 from check_holdout_boundary import background_boundary
 from preflight_protected_python import grade as grade_task
 from run_external_patch import NativeResourceGuard, summarize_resources
+from native_client import installed_runtime
 
 
 TASK = "ledger-categories"
@@ -36,23 +37,24 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
-def status():
+def status(runtime):
     return json.loads(subprocess.check_output(
         ["curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "3",
-         "http://127.0.0.1:8000/api/status"], text=True))
+         runtime + "/api/status"], text=True))
 
 
 def warmup(folder):
     """Load the same model before each arm under the unchanged host guard."""
     folder.mkdir(mode=0o700)
-    before = status()
+    runtime = installed_runtime()
+    before = status(runtime)
     if before.get("default_model") != "Qwen3.5-9B-6bit" or before.get("active_requests") != 0:
         raise RuntimeError("Unexpected or occupied local runtime before setup warmup")
     request = {"model": "Qwen3.5-9B-6bit", "messages": [
         {"role": "user", "content": "Reply OK."}], "max_tokens": 1}
     dump(folder / "request.json", request)
     samples = []
-    monitor = NativeResourceGuard(folder, samples)
+    monitor = NativeResourceGuard(folder, samples, runtime=runtime)
     monitor.start()
     child = None
     try:
@@ -61,7 +63,7 @@ def warmup(folder):
                 "curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "120",
                 "-H", "Content-Type: application/json", "--data-binary",
                 "@" + str(folder / "request.json"),
-                "http://127.0.0.1:8000/v1/chat/completions"],
+                runtime + "/v1/chat/completions"],
                 stdout=output, stderr=error, close_fds=True)
             deadline = time.monotonic() + 125
             while child.poll() is None and not monitor.cancel.is_set() and time.monotonic() < deadline:
@@ -74,7 +76,7 @@ def warmup(folder):
                     child.kill(); child.wait(timeout=2)
     finally:
         monitor.close()
-    after = status()
+    after = status(runtime)
     result = {"before_loaded": before.get("loaded_models"),
               "after_loaded": after.get("loaded_models"),
               "exit": child.returncode if child else None,

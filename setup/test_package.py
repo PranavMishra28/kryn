@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -328,6 +329,33 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(child.call_args.args[0][-1], "stop")
             sleep.assert_not_called()
 
+    def test_runtime_migration_checks_destination_before_stopping_active_release(self):
+        directory = self.root / "client" / ("a" * 16)
+        profile_name = "setup/install-profile.json"
+        profile = directory / profile_name
+        installer.atomic_write(profile, b'{"runtime_port": 17891}')
+        receipt = {"directory": str(directory), "files": {profile_name: installer.digest(profile)}}
+        installer.atomic_write(directory.parent / "deployment.json", json.dumps(receipt).encode())
+        home = self.root / "home"
+        with patch.object(Path, "home", return_value=home), \
+             patch.object(installer, "payload", return_value=SOURCE), \
+             patch.object(installer.subprocess, "run") as child:
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                target = listener.getsockname()[1]
+                with self.assertRaisesRegex(RuntimeError, f"Port {target} is occupied"):
+                    installer.guard_runtime(self.root, stop=True, target_port=target)
+                installer.atomic_write(home / ".omlx/settings.json",
+                                       json.dumps({"server": {"port": target}}).encode())
+                with self.assertRaisesRegex(RuntimeError, f"Port {target} is occupied"):
+                    installer.guard_runtime(self.root, stop=True, recovering=True)
+                child.assert_not_called()
+            with patch.object(installer, "runtime_listening", side_effect=[False, True, False]) as listening:
+                installer.guard_runtime(self.root, stop=True, target_port=target)
+                self.assertEqual([call.args for call in listening.call_args_list], [(target,), (17891,), (17891,)])
+                self.assertEqual(child.call_args.args[0][-1], "stop")
+
     def test_same_package_rechecks_model_and_app_before_idempotent_success(self):
         root = self.root
         (root / "packages").mkdir()
@@ -484,7 +512,7 @@ class PackageTests(unittest.TestCase):
                 patch.object(installer, "guard_runtime", side_effect=RuntimeError("busy runtime")) as guard:
             with self.assertRaisesRegex(RuntimeError, "busy runtime"):
                 installer.recover(self.root)
-            guard.assert_called_once_with(self.root, stop=True)
+            guard.assert_called_once_with(self.root, stop=True, recovering=True)
             transaction.restore.assert_not_called()
             guard.side_effect = lambda *_, **__: order.append("verified-and-stopped")
             transaction.restore.side_effect = lambda **_: order.append("restored")

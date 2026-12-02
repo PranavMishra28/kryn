@@ -76,6 +76,12 @@ export default {
     const expectedModelID = ctx.options.expectedModelID;
     if (expectedModelID !== undefined && (typeof expectedModelID !== "string" || !expectedModelID.trim()))
       throw new Error("Inference audit: expectedModelID must be a nonempty string");
+    const baseURL = ctx.options.inferenceBaseURL === undefined
+      ? "http://127.0.0.1:8000/v1" : ctx.options.inferenceBaseURL;
+    const port = typeof baseURL === "string" && /^http:\/\/127\.0\.0\.1:([1-9][0-9]{3,4})\/v1$/.exec(baseURL)?.[1];
+    const expectedOrigin = "http://127.0.0.1:" + port;
+    if (!port || Number(port) < 1024 || Number(port) > 65535 || baseURL !== expectedOrigin + "/v1")
+      throw new Error("Inference audit: inferenceBaseURL must use an explicit loopback port at /v1");
     const fd = openSync(ctx.options.log, "wx", 0o600);
     const scope = e => ({
       sessionID: e.sessionID, agent: e.agent, kind: e.kind,
@@ -90,7 +96,7 @@ export default {
       let u;
       try { u = new URL(raw); } catch {}
       const ok = e.model?.providerID === "local" && e.model?.id === "qwen"
-        && u?.origin === "http://127.0.0.1:8000"
+        && u?.origin === expectedOrigin
         && (u.pathname === "/v1" || u.pathname.startsWith("/v1/"))
         && !u.username && !u.password && !u.search && !u.hash;
       log(event, { ...scope(e), ...extra, ok,
