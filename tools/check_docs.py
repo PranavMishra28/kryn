@@ -96,7 +96,7 @@ def check_docs(root: Path = ROOT) -> list[str]:
                 continue
 
             # A fragment-only link targets the current Markdown file.
-            destination_path = unquote(parsed.path) if parsed.path else name
+            destination_path = unquote(parsed.path) if parsed.path else source.name
             destination = (source.parent / destination_path).resolve()
             if not destination.is_relative_to(root) or not destination.exists():
                 errors.append(f"{name}: broken local link {target}")
