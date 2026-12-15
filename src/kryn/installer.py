@@ -281,14 +281,33 @@ def installed_client(root):
     return receipt
 
 
-def guard_runtime(root, stop=False):
+def runtime_listening(port, timeout=1):
     with socket.socket() as connection:
-        connection.settimeout(1)
-        if connection.connect_ex(("127.0.0.1", 8000)) != 0:
-            return
+        connection.settimeout(timeout)
+        return connection.connect_ex(("127.0.0.1", port)) == 0
+
+
+def guard_runtime(root, stop=False, *, target_port=None, recovering=False):
     receipt = installed_client(root)
+    if recovering:
+        # The settings file may select the new port before the receipt is replaced.
+        settings = Path.home() / ".omlx/settings.json"
+        active_port = safe_json(settings).get("server", {}).get("port") if settings.exists() else None
+        if active_port is not None:
+            target_port = module("setup").runtime_port({"runtime_port": active_port})
+    profile_name = "setup/install-profile.json"
+    port = 8000
+    if receipt is None and target_port is not None:
+        port = target_port
+    elif receipt is not None and profile_name in receipt.get("files", {}):
+        profile = safe_json(Path(receipt["directory"]) / profile_name)
+        port = module("setup").runtime_port(profile)
+    if target_port is not None and target_port != port and runtime_listening(target_port):
+        raise RuntimeError(f"Port {target_port} is occupied; configuration preserved")
+    if not runtime_listening(port):
+        return
     if receipt is None:
-        raise RuntimeError("Preserving occupied runtime without an owned client receipt")
+        raise RuntimeError(f"Port {port} is occupied without an owned client receipt; configuration preserved")
     # Use the active client's pinned model, not the new package's upgrade profile.
     # A separate interpreter also prevents previously imported new native_client
     # globals from replacing the installed release's identity checks.
@@ -307,12 +326,10 @@ if sys.argv[2] == 'stop':
     if stop:
         deadline = time.monotonic() + 15
         while True:
-            with socket.socket() as connection:
-                connection.settimeout(0.5)
-                if connection.connect_ex(("127.0.0.1", 8000)) != 0:
-                    return
+            if not runtime_listening(port, timeout=0.5):
+                return
             if time.monotonic() >= deadline:
-                raise RuntimeError("Runtime acknowledged stop but port 8000 remains occupied; configuration preserved")
+                raise RuntimeError(f"Runtime acknowledged stop but port {port} remains occupied; configuration preserved")
             time.sleep(0.1)
 
 
@@ -405,7 +422,7 @@ def recover(root):
         if status in {"prepared", "rolling_back"}:
             # A prior crash may have been followed by a separately restarted app.
             # Never restore runtime settings beneath busy or unidentifiable work.
-            guard_runtime(root, stop=True)
+            guard_runtime(root, stop=True, recovering=True)
             if status == "rolling_back":
                 transaction.restore(resume_rollback=True)
             else:
@@ -473,7 +490,7 @@ def install():
         files[model_settings_path] = setup.encode(models)
         # Stop only an identity-verified owned runtime, and only when its settings change.
         changes_runtime = any(p.exists() and p.read_text() != text for p, text in files.items() if p.parent.name == ".omlx")
-        guard_runtime(root, stop=changes_runtime)
+        guard_runtime(root, stop=changes_runtime, target_port=setup.runtime_port(profile))
         active = root / "packages/active.json"
         folder = root / "packages/transactions" / (str(time.time_ns()) + "-" + __version__)
         deployment_command = [sys.executable, "-E", "-B", str(payload() / "setup/deploy_client.py"),

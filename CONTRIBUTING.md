@@ -28,7 +28,7 @@ Use [current gates](plan.md) for decisions and the [historical evidence index](d
 
 When Chrome records an unhandled page JavaScript exception, the next browser check reports it before secondary UI symptoms. Inspect the private raw browser report or run a source syntax check for the exact error; arbitrary page exception text is not copied into the bounded status.
 
-`tools/run_native_trial.py` freezes the complete managed product-plugin file set before a disposable native turn. A changed or missing module refuses the trial before inference; use a fresh run rather than reusing a frozen input directory after changing the installed package. Its probe-only `--thinking-budget` override must leave at least 2,048 output tokens and cannot turn thinking on for Fast; invalid combinations stop before a trial stage is created.
+`tools/run_native_trial.py` freezes the complete managed product-plugin file set before a disposable native turn. A changed or missing module refuses the trial before inference; use a fresh run rather than reusing a frozen input directory after changing the installed package. Its runtime checks and route audit use the verified installed profile's loopback port. Its probe-only `--thinking-budget` override must leave at least 2,048 output tokens and cannot turn thinking on for Fast; invalid combinations stop before a trial stage is created.
 
 For a sole alternate local model, pass all four probe-only `--replacement-model-id`, `--replacement-context`, `--replacement-output` and `--replacement-guard-gib` flags with `--guard-resources`. The driver changes only its isolated OpenCode config, verifies the runtime's exact model/guard and advertised context before prompting, and records the effective values. It does not start or restore oMLX; the operator must own that lifecycle as described below.
 
@@ -53,5 +53,15 @@ You do not need a model running to help. Useful places to start:
 - **Good first issues.** Issues labeled [good first issue](https://github.com/PranavMishra28/kryn/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) are scoped so that `make check` and one regression test are enough to verify them.
 - **Research candidates.** Changes to prompts, context, tools or agent behavior start as a [research candidate](https://github.com/PranavMishra28/kryn/issues/new?template=research_candidate.yml) and run as matched pairs under [research/PROTOCOL.md](research/PROTOCOL.md). A cleanly measured rejection is a welcome result.
 - **Questions and setups** go to [Discussions](https://github.com/PranavMishra28/kryn/discussions).
+
+## AI-assisted contributions
+
+Using an AI assistant is fine. The pull request still has to meet the same bar as any other:
+
+- Run `make check` yourself and paste what it printed. "Not runnable in this environment" means the pull request isn't ready yet.
+- Every hash, date, number and path has to be real. Manifests come from the repository's own tools, never typed in, and a preregistration carries the date it was actually committed.
+- Read the issue first. Several issues ask for a proposal comment before any code.
+
+Pull requests that miss these are closed with a note, and you're welcome to open a new one.
 
 Pull requests follow the [template](.github/PULL_REQUEST_TEMPLATE.md): what changed, the commands you ran and what they printed, and any limits that remain. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).

@@ -225,7 +225,7 @@ Report vulnerabilities through [private vulnerability reporting](https://github.
 
 ## Acknowledgements
 
-KRYN stands on [OpenCode](https://github.com/anomalyco/opencode), [oMLX](https://github.com/jundot/omlx), the [Qwen](https://huggingface.co/Qwen/Qwen3.5-9B) team and the [MLX community conversion](https://huggingface.co/mlx-community/Qwen3.5-9B-6bit), [Playwright MCP](https://github.com/microsoft/playwright-mcp), [SWE-bench](https://github.com/SWE-bench/SWE-bench) and [Harbor](https://github.com/harbor-framework). Thanks to [@kennysarnoski-jarvis](https://github.com/kennysarnoski-jarvis) for the code review in [#243](https://github.com/PranavMishra28/kryn/issues/243), the fixes in #244 to #246 and three private security reports.
+KRYN stands on [OpenCode](https://github.com/anomalyco/opencode), [oMLX](https://github.com/jundot/omlx), the [Qwen](https://huggingface.co/Qwen/Qwen3.5-9B) team and the [MLX community conversion](https://huggingface.co/mlx-community/Qwen3.5-9B-6bit), [Playwright MCP](https://github.com/microsoft/playwright-mcp), [SWE-bench](https://github.com/SWE-bench/SWE-bench) and [Harbor](https://github.com/harbor-framework). Thanks to [@kennysarnoski-jarvis](https://github.com/kennysarnoski-jarvis) for the code review in [#243](https://github.com/PranavMishra28/kryn/issues/243), the fixes in #244 to #246 and three private security reports. Thanks also to [@jwalith4418-Mj](https://github.com/jwalith4418-Mj) for the runtime-port diagnosis in #275, and [@Boulea7](https://github.com/Boulea7) for the configurable runtime port in #286.
 
 ## License and distribution
 

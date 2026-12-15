@@ -22,12 +22,11 @@ import urllib.error
 import urllib.request
 
 from native_client import BINARY, MODEL_ID, PROJECT, ROOT, NativeServer, environment, owned_config, product_plugin_files
+from native_client import RUNTIME, RUNTIME_HOST, RUNTIME_PORT, opencode_template, runtime_port
 from context_probe import ResourceGuard, resources
 import improvement
 import learning
 
-RUNTIME = "http://127.0.0.1:8000"
-BASE_URL = RUNTIME + "/v1"
 PACKAGE = "@opencode/ai/providers/openai-compatible"
 VARIANTS = {"fast"}
 LEGACY_VARIANTS = {"medium", "high", "xhigh", "think"}
@@ -116,7 +115,11 @@ def selected_reference(ref):
 def expected_config(project=None):
     # The deployer copies the reviewed template and pins its selected model.
     project = PROJECT if project is None else Path(project)
-    config = json.loads((project / "setup/opencode.template.json").read_text())
+    profile = project / "setup/install-profile.json"
+    if not profile.is_file():
+        profile = project / "setup/accepted-profile.json"
+    profile_bytes = profile.read_bytes()
+    config = opencode_template(project, runtime_port(json.loads(profile_bytes)))
     def root_paths(value):
         if isinstance(value, str):
             return value.replace("__ROOT__", str(ROOT))
@@ -128,10 +131,7 @@ def expected_config(project=None):
     config = root_paths(config)
     files = product_plugin_files(project)
     identity = hashlib.sha256(b''.join(files[name] for name in sorted(files))).hexdigest()[:16]
-    profile = project / "setup/install-profile.json"
-    if not profile.is_file():
-        profile = project / "setup/accepted-profile.json"
-    profile_id = hashlib.sha256(profile.read_bytes()).hexdigest()
+    profile_id = hashlib.sha256(profile_bytes).hexdigest()
     for item in config["plugins"]:
         if isinstance(item, dict):
             item["package"] = str(ROOT / "plugins" / identity)
@@ -155,18 +155,19 @@ def validate_defaults(config, expected):
         require(config.get(key) == expected.get(key), f"Expected release {key}; review profile before launch")
 
 
-def validate_route(provider, model, project=None):
+def validate_route(provider, model, expected_profile):
+    expected = expected_profile["providers"]["local"]["models"]["qwen"]
+    base_url = expected["settings"]["baseURL"]
     for name, value in (("provider", provider), ("model", model)):
         require(value.get("package") == PACKAGE, f"Unexpected {name} package; refusing launch")
-        require(value.get("settings", {}).get("baseURL") == BASE_URL,
+        require(value.get("settings", {}).get("baseURL") == base_url,
                 f"Unexpected {name} endpoint; refusing launch")
     require(model.get("modelID") == MODEL_ID, "Unexpected runtime model ID")
     variants = model.get("variants", [])
     require(len(variants) == len(VARIANTS) and {v.get("id") for v in variants} == VARIANTS,
             "Expected Default (thinking) and Fast (no thinking); only Fast is an explicit variant")
-    require(all(v.get("settings", {}).get("baseURL") == BASE_URL for v in variants),
+    require(all(v.get("settings", {}).get("baseURL") == base_url for v in variants),
             "Every variant must explicitly use the local endpoint")
-    expected = expected_config(project)["providers"]["local"]["models"]["qwen"]
     for key in ("limit", "body"):
         require(model.get(key) == expected.get(key), f"Unexpected model {key}; review profile before launch")
     require({v["id"]: v for v in variants} == {v["id"]: v for v in expected["variants"]},
@@ -187,7 +188,7 @@ def validate_owned_config(config, project=None):
     require(set(providers) == {"local"}, "Owned config must contain only provider local")
     models = providers["local"].get("models", {})
     require(set(models) == {"qwen"}, "Owned config must contain only model local/qwen")
-    validate_route(providers["local"], models["qwen"], project)
+    validate_route(providers["local"], models["qwen"], expected_profile)
     require(local_reference(config.get("model")), "Default model must be local/qwen")
     validate_defaults(config, expected_profile)
     rules = [p for p in config.get("experimental", {}).get("policies", [])
@@ -375,7 +376,7 @@ def runtime_identity():
     control = CONTROL.lstat()
     require(stat.S_ISSOCK(control.st_mode) and control.st_uid == os.getuid() and not control.st_mode & 0o022,
             "Runtime control socket ownership or permissions are unsafe")
-    result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-iTCP:8000", "-sTCP:LISTEN", "-Fpu"],
+    result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", f"-iTCP:{RUNTIME_PORT}", "-sTCP:LISTEN", "-Fpu"],
                             capture_output=True, text=True, timeout=5, check=True)
     rows = []
     for line in result.stdout.splitlines():
@@ -402,7 +403,7 @@ def runtime_identity():
                 break
             raw += chunk
     app = json.loads(raw.split(b"\n", 1)[0])
-    require(app.get("ok") is True and app.get("state") == "running" and app.get("port") == 8000
+    require(app.get("ok") is True and app.get("state") == "running" and app.get("port") == RUNTIME_PORT
             and type(app.get("pid")) is int and app["pid"] == pid, "Runtime control/listener identity mismatch")
     return pid
 
@@ -410,11 +411,12 @@ def runtime_identity():
 def ensure_runtime():
     try:
         return runtime_metadata()
-    except (OSError, urllib.error.URLError, json.JSONDecodeError):
+    except (OSError, urllib.error.URLError, json.JSONDecodeError, UnicodeDecodeError):
         with socket.socket() as connection:
             connection.settimeout(1)
-            require(connection.connect_ex(("127.0.0.1", 8000)) != 0,
-                    "Port 8000 is occupied but runtime metadata failed; inspect it with lsof -nP -iTCP:8000 -sTCP:LISTEN before starting oMLX")
+            require(connection.connect_ex((RUNTIME_HOST, RUNTIME_PORT)) != 0,
+                    f"Port {RUNTIME_PORT} is occupied but runtime metadata failed; "
+                    f"inspect it with lsof -nP -iTCP:{RUNTIME_PORT} -sTCP:LISTEN before starting oMLX")
     print("Starting the owned oMLX app…", file=sys.stderr, flush=True)
     runtime_command("start")
     return runtime_metadata()
@@ -433,7 +435,7 @@ def validate_inventory(inventory):
     local_models = [item for item in models if item.get("providerID") == "local"]
     require(len(local_providers) == 1 and len(local_models) == 1 and local_models[0].get("id") == "qwen",
             "Managed local model is missing or ambiguous")
-    validate_route(local_providers[0], local_models[0])
+    validate_route(local_providers[0], local_models[0], expected_profile)
     agents = {item.get("id"): item for item in records(inventory["agents"])}
     for name, item in expected_profile["agents"].items():
         ref = agents.get(name, {}).get("model")

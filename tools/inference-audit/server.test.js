@@ -92,15 +92,15 @@ test("system prompt fingerprints expose change without logging prompt text", () 
   assert(!JSON.stringify(left).includes("/private/tmp/a/workspace"));
 });
 
-async function auditHook(t, expectedModelID) {
+async function auditHook(t, expectedModelID, inferenceBaseURL) {
   const folder = mkdtempSync(join(tmpdir(), "localai-audit-test-")), log = join(folder, "audit.jsonl");
   const hooks = new Map();
-  const close = await plugin.setup({ options: { log, ...(expectedModelID === undefined ? {} : { expectedModelID }) },
+  const close = await plugin.setup({ options: { log, expectedModelID, inferenceBaseURL },
     session: { hook: async (name, handler) => { hooks.set(name, handler); } } });
   t.after(() => { close(); rmSync(folder, { recursive: true }); });
   return { records: () => readFileSync(log, "utf8").trim().split("\n").map(JSON.parse),
-    invoke: async body => {
-      const request = new Request("http://127.0.0.1:8000/v1/chat/completions",
+    invoke: async (body, base = "http://127.0.0.1:8000/v1") => {
+      const request = new Request(base + "/chat/completions",
         { method: "POST", body: JSON.stringify(body) });
       await hooks.get("http.request")({ model: { providerID: "local", id: "qwen" }, request });
       return request.json(); // Transport continuation is reached only if the hook accepts; no fetch occurs.
@@ -137,4 +137,14 @@ test("absent expectation preserves historical acceptance while recording actual 
 test("malformed expected-model option fails instead of silently disabling the check", async () => {
   for (const expectedModelID of [null, "", " ", 42])
     await assert.rejects(plugin.setup({ options: { expectedModelID } }), /expectedModelID must be a nonempty string/);
+});
+
+test("configured loopback port is the only route accepted by the audit", async t => {
+  const base = "http://127.0.0.1:18000/v1", body = { model: "candidate-model" };
+  const audit = await auditHook(t, "candidate-model", base);
+  assert.deepEqual(await audit.invoke(body, base), body);
+  await assert.rejects(audit.invoke(body), /unexpected model or destination/);
+  assert.deepEqual(audit.records().filter(r => r.event === "http.request").map(r => r.ok), [true, false]);
+  for (const inferenceBaseURL of [null, "http://127.0.0.1:65536/v1", "http://127.0.0.1:18000/v2"])
+    await assert.rejects(plugin.setup({ options: { inferenceBaseURL } }), /explicit loopback port/);
 });

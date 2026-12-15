@@ -6,6 +6,8 @@ KRYN v1.0.0 is [published](https://github.com/PranavMishra28/kryn/releases/tag/v
 
 OpenCode 2.0.10 owns sessions, agents, models, permissions, tools and the terminal/GUI interface. KRYN owns installation, local routing, guards, continuity and evidence. oMLX 0.6.4 serves Qwen3.5-9B-6bit with a **configured 96K limit** and one heavyweight local generation at a time. Other OpenCode providers remain explicit user choices. No paid provider is configured by KRYN.
 
+The next installation profile uses loopback port 18000 for oMLX. Source-kit profiles can select another port. See [runtime setup and troubleshooting](docs/usage.md#maintenance-and-troubleshooting).
+
 ## Released supervised gates
 
 The [final receipt](evals/history/2026-10-02-v1-final-qualification.json) is source and wheel bound. Raw private traces are retained outside Git. These outcomes include independent checks; model completion prose is never acceptance evidence.

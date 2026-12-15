@@ -2,6 +2,7 @@
 import contextlib
 import copy
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from threading import Thread
 import unittest
 from unittest.mock import patch, MagicMock
 import setup
@@ -24,13 +26,34 @@ import native_client
 
 class SetupChecks(unittest.TestCase):
     def test_non_json_runtime_reports_occupied_port(self):
-        with patch.object(localai, "runtime_metadata", side_effect=json.JSONDecodeError("bad", "<html>", 0)), \
-             patch.object(localai.socket, "socket") as sock, \
-             patch.object(localai, "runtime_command") as command:
-            sock.return_value.__enter__.return_value.connect_ex.return_value = 0
-            with self.assertRaisesRegex(RuntimeError, "Port 8000.*lsof -nP -iTCP:8000 -sTCP:LISTEN"):
-                localai.ensure_runtime()
-            command.assert_not_called()
+        class DevelopmentServer(BaseHTTPRequestHandler):
+            body = b""
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(self.body)
+
+            def log_message(self, format, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), DevelopmentServer) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            port = server.server_port
+            try:
+                with patch.object(localai, "RUNTIME_PORT", port), \
+                     patch.object(localai, "RUNTIME", f"http://127.0.0.1:{port}"), \
+                     patch.object(localai, "runtime_command") as command:
+                    for body in (b"<html><title>Development server</title></html>",
+                                 b"<html><title>Caf\xe9</title></html>"):
+                        DevelopmentServer.body = body
+                        with self.assertRaisesRegex(RuntimeError, f"Port {port}.*lsof -nP -iTCP:{port} -sTCP:LISTEN"):
+                            localai.ensure_runtime()
+                    command.assert_not_called()
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_daily_start_waits_for_mcp_and_reports_degraded_tools(self):
         for state in ("connected", "failed", "pending", "missing"):
@@ -91,6 +114,21 @@ class SetupChecks(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     setup.load_profile(path)
 
+    def test_runtime_port_defaults_and_validation(self):
+        profile = setup.load_profile()
+        self.assertEqual(setup.runtime_settings(self.root, profile)["server"]["port"], 18000)
+        profile.pop("runtime_port")
+        path = self.root / "profile.json"
+        path.write_text(json.dumps(profile))
+        legacy = setup.load_profile(path)
+        self.assertNotIn("runtime_port", legacy)
+        self.assertEqual(setup.runtime_settings(self.root, legacy)["server"]["port"], 8000)
+        for invalid in (True, "18000", 18000.0, 0, 1023, 65536, None):
+            with self.subTest(invalid=invalid):
+                path.write_text(json.dumps(dict(profile, runtime_port=invalid)))
+                with self.assertRaisesRegex(RuntimeError, "Profile runtime_port"):
+                    setup.load_profile(path)
+
     def test_release_pins_are_literal_and_single(self):
         self.assertEqual(deploy_client.pin_constant(b'MODEL_ID = "old"\n', "MODEL_ID", "new"),
                          b"MODEL_ID = 'new'\n")
@@ -101,11 +139,17 @@ class SetupChecks(unittest.TestCase):
     def test_daily_release_uses_selected_pin_without_changing_source(self):
         profile = setup.load_profile()
         profile.update(repository="gcoli/Qwen3.8-27B-oQ5e-mtp", revision="a" * 40,
-                       memory_gib=32, model_parent="challenger/models")
+                       memory_gib=32, model_parent="challenger/models", runtime_port=17891)
         install_root = self.root / "Library/Application Support/LocalAI"
         cfg = setup.render(install_root, self.root / "node", profile)
-        self.assertEqual(next(item for item in cfg["plugins"] if isinstance(item, dict))["options"]["nodeBinary"],
-                         str(self.root / "node"))
+        options = next(item for item in cfg["plugins"] if isinstance(item, dict))["options"]
+        self.assertEqual(options["nodeBinary"], str(self.root / "node"))
+        endpoint = "http://127.0.0.1:17891/v1"
+        self.assertEqual(options["inferenceBaseURL"], endpoint)
+        provider = cfg["providers"]["local"]
+        model = provider["models"]["qwen"]
+        for item in (provider, model, *model["variants"]):
+            self.assertEqual(item["settings"]["baseURL"], endpoint)
         setup.write_same(install_root / "xdg/config/opencode/opencode.json", setup.encode(cfg))
         setup.write_same(install_root / "install-profile.json", setup.encode(profile))
         marker = install_root / "challenger/models/Qwen3.8-27B-oQ5e-mtp/.localai-download.json"
@@ -128,12 +172,26 @@ class SetupChecks(unittest.TestCase):
         self.assertIn("MODEL_PARENT = 'challenger/models'", localai)
         self.assertIn("MEMORY_GIB = 32", localai)
         self.assertIn("SERVER_CONTEXT = 32768", localai)  # Independent of the client context.
+        self.assertIn("RUNTIME_PORT = 17891", (directory / "tools/native_client.py").read_text())
+        runtime = json.loads((directory / "setup/runtime-profile.json").read_text())["global"]["server"]
+        self.assertEqual(runtime["port"], 17891)
+        self.assertEqual(runtime["cors_origins"], ["http://127.0.0.1:17891", "http://localhost:17891"])
         result = subprocess.run([sys.executable, "-B", directory / "tools/localai.py", "--self-check"],
                                 env={**setup.os.environ, "HOME": str(self.root)}, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / ".local/bin/localai").read_text(), release["launcher"])
         config_file = install_root / "xdg/config/opencode/opencode.json"
         original_config = config_file.read_text()
+        other_profile = self.root / "different-port.json"
+        other_profile.write_text(setup.encode(dict(profile, runtime_port=17892)))
+        manifest_path = install_root / "client/deployment.json"
+        original_receipt = manifest_path.read_bytes()
+        with patch.object(Path, "home", return_value=self.root), \
+             patch.object(sys, "argv", ["deploy_client.py", "--apply", "--profile", str(other_profile)]), \
+             self.assertRaisesRegex(RuntimeError, "endpoint disagrees"):
+            deploy_client.main()
+        self.assertEqual(manifest_path.read_bytes(), original_receipt)
+        self.assertEqual(config_file.read_text(), original_config)
         mismatched = json.loads(original_config)
         next(item for item in mismatched["plugins"] if isinstance(item, dict))["package"] = str(install_root / "plugins/previous")
         config_file.write_text(setup.encode(mismatched))
@@ -1311,7 +1369,7 @@ class SetupChecks(unittest.TestCase):
             {"action": "read", "resource": output + "/tool_*", "effect": "allow"},
             {"action": "external_directory", "resource": "*", "effect": "deny"},
             {"action": "external_directory", "resource": output + "/*", "effect": "allow"}])
-        self.assertEqual(cfg["providers"]["local"]["settings"]["baseURL"], "http://127.0.0.1:8000/v1")
+        self.assertEqual(cfg["providers"]["local"]["settings"]["baseURL"], "http://127.0.0.1:18000/v1")
         self.assertEqual(cfg['model'], 'local/qwen')
         self.assertTrue(all('model' not in cfg['agents'][name] for name in ('agent', 'ask', 'plan', 'explore', 'general', 'reviewer', 'browse')))
         self.assertTrue(all('model' not in command for command in cfg['commands'].values()))
@@ -1503,6 +1561,7 @@ class SetupChecks(unittest.TestCase):
                 stack.enter_context(patch.object(setup, name, side_effect=AssertionError(f"{name} forbidden")))
             output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             setup.main()
+            fake_socket.__enter__.return_value.connect_ex.assert_called_once_with(("127.0.0.1", 18000))
             self.assertIn("READ-ONLY preflight passed", output.getvalue())
             self.assertTrue(head.called)
             self.assertTrue(all(call.args[0].get_method() == "HEAD" for call in head.call_args_list))

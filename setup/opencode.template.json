@@ -6,7 +6,7 @@
     "local": {
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://127.0.0.1:8000/v1"
+        "baseURL": "__INFERENCE_BASE_URL__"
       },
       "models": {
         "qwen": {
@@ -55,12 +55,12 @@
                 "thinking_budget": 0
               },
               "settings": {
-                "baseURL": "http://127.0.0.1:8000/v1"
+                "baseURL": "__INFERENCE_BASE_URL__"
               }
             }
           ],
           "settings": {
-            "baseURL": "http://127.0.0.1:8000/v1"
+            "baseURL": "__INFERENCE_BASE_URL__"
           },
           "package": "@opencode/ai/providers/openai-compatible",
           "name": "Qwen3.5-9B-6bit"
@@ -636,6 +636,7 @@
         "nodeBinary": "__NODE__",
         "profileId": "__PROFILE_ID__",
         "modelID": "Qwen3.5-9B-6bit",
+        "inferenceBaseURL": "__INFERENCE_BASE_URL__",
         "champion": {
           "revision": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "instructions": ""

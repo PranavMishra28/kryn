@@ -361,6 +361,7 @@ def _snapshot(folder):
 def _native_exposure(run, stage, expected_prompt):
     """Source-backed fresh-user exposure, not a claim of captured wire messages."""
     from datetime import datetime
+    from native_client import LEGACY_RUNTIME_PORT, configured_runtime, runtime_url
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", stage):
         raise ValueError("Simple stage name required")
     folder = run / "evidence" / stage
@@ -371,11 +372,22 @@ def _native_exposure(run, stage, expected_prompt):
         raise RuntimeError("Native intervention or incomplete acceptance")
     if (folder / "prompt.txt").read_text() != expected_prompt or driver.get("prompt_sha256") != _sha(expected_prompt.encode()):
         raise RuntimeError("Unexpected treatment prompt")
-    expected_audit = {"server.js": "5647fbfd400103e7433e36f56ae48f921425ad8a9c3edce93e4e17f65fe61ee8",
-                      "package.json": "a90fc33418afa2b9cbf4768524b021135b965ecdf993457505bfae3ac44a8428"}
-    if driver.get("audit_plugin_sha256") != expected_audit or any(
-            _sha((folder / "audit-plugin" / name).read_bytes()) != digest for name, digest in expected_audit.items()):
+    legacy_audit = {"server.js": "5647fbfd400103e7433e36f56ae48f921425ad8a9c3edce93e4e17f65fe61ee8",
+                    "package.json": "a90fc33418afa2b9cbf4768524b021135b965ecdf993457505bfae3ac44a8428"}
+    configured_audit = {**legacy_audit, "server.js": "102f7f253c0928aad29679ac5d01fb2094375bcd86b3ecf85894599016b56c57"}
+    audit_source = driver.get("audit_plugin_sha256")
+    if audit_source not in (legacy_audit, configured_audit) or any(
+            _sha((folder / "audit-plugin" / name).read_bytes()) != digest for name, digest in audit_source.items()):
         raise RuntimeError("Actual route audit implementation differs from the pinned source")
+    config = _load_large(folder / "requested-config.json")
+    audit_log = folder / "inference.jsonl"
+    audit_plugins = [item for item in config.get("plugins", []) if isinstance(item, dict)
+                     and item.get("options", {}).get("log") == str(audit_log)]
+    base_url = runtime_url(LEGACY_RUNTIME_PORT) + "/v1"
+    if audit_source == configured_audit:
+        base_url = configured_runtime(config) + "/v1"
+        if len(audit_plugins) != 1 or audit_plugins[0]["options"].get("inferenceBaseURL") != base_url:
+            raise RuntimeError("Route audit does not match the recorded provider's loopback endpoint")
     exports = list(folder.glob("*.export.json"))
     if len(exports) != 1:
         raise RuntimeError("Only one fresh, non-delegated session is admitted")
@@ -398,7 +410,7 @@ def _native_exposure(run, stage, expected_prompt):
             raise RuntimeError("Incomplete or nonlocal native generation")
     if assistants[-1]["finish"] != "stop":
         raise RuntimeError("No completed final answer")
-    audit = [json.loads(line) for line in (folder / "inference.jsonl").read_text().splitlines() if line]
+    audit = [json.loads(line) for line in audit_log.read_text().splitlines() if line]
     if (sum(e.get("event") == "ready" for e in audit) != 1 or sum(e.get("event") == "closed" for e in audit) != 1
             or any(e.get("ok") is False or e.get("event") in {"retry", "unexpected.websocket"} for e in audit)):
         raise RuntimeError("Incomplete or failing route audit")
@@ -407,7 +419,9 @@ def _native_exposure(run, stage, expected_prompt):
         events = [e for e in audit if e.get("event") == kind]
         if len(events) != len(assistants) or any(e.get("kind") != "primary" or e.get("sessionID") != sid for e in events):
             raise RuntimeError("Unexplained helper/child/missing inference")
-        if kind in {"model.request", "http.request"} and any(e.get("ok") is not True or not e.get("destination", "").startswith("http://127.0.0.1:8000/v1") for e in events):
+        if kind in {"model.request", "http.request"} and any(
+                e.get("ok") is not True or (e.get("destination") != base_url
+                and not e.get("destination", "").startswith(base_url + "/")) for e in events):
             raise RuntimeError("Nonlocal route")
         if kind == "http.response" and any(e.get("status") != 200 for e in events):
             raise RuntimeError("Inference response failed")
@@ -427,11 +441,9 @@ def _native_exposure(run, stage, expected_prompt):
         raise RuntimeError("Missing resource qualification")
     if driver["resources"].get("swap_peak_growth_bytes", 2**63) > 512 * 1024**2:
         raise RuntimeError("Swap bound failed")
-    config = _load_large(folder / "requested-config.json")
-    for plugin in config.get("plugins", []):
-        if isinstance(plugin, dict) and plugin.get("options", {}).get("log") == str(folder / "inference.jsonl"):
-            plugin["package"] = "<frozen-audit-plugin>"
-            plugin["options"]["log"] = "<owned-stage-log>"
+    for plugin in audit_plugins:
+        plugin["package"] = "<frozen-audit-plugin>"
+        plugin["options"]["log"] = "<owned-stage-log>"
     condition = _sha(json.dumps({"config": config, "audit_plugin": driver.get("audit_plugin_sha256"),
              "model": driver.get("expected_model_id"), "agent": driver.get("agent"), "variant": driver.get("variant"),
              "wire": {key: wire.get(key) for key in ("numeric", "thinking", "preserveThinking", "effort", "toolsSha256")}}, sort_keys=True).encode())
