@@ -79,3 +79,29 @@ requiring a hard total wall bound need an external supervisor and must retain
 its stop/cleanup receipt. Install-only preflight is a separate setup check:
 it must finish with zero model requests and an idle runtime; it is never
 scored as agent success.
+
+## Rerun it yourself
+
+On a supported Mac, start Docker and the idle local 96K/22-GiB runtime.
+The existing research gate requires the original loopback port 8000.
+Use clean Harbor and Terminal-Bench 2.0 Git checkouts at the two commits
+above. Install Harbor and its dependencies in a disposable Python 3.12
+environment. From the KRYN root, using that environment, run:
+
+```sh
+python -m research.run_harbor_subset nginx-request-logging kryn \
+  --harbor /path/to/harbor --tasks /path/to/terminal-bench-2 \
+  --output "$HOME/private-trials/nginx-kryn-1"
+```
+
+Choose any task in the table and either `kryn` or `native`. Use a fresh
+output directory each time. The command checks both Git revisions, extracts
+the committed task, pins its published image digest and runs the calibration
+driver with the same 900-second agent limit. Docker and the worker setup
+may download images and dependencies.
+
+Inspect `receipt.json` for the official reward, request count, trajectory
+tokens, agent time and guard state. Missing measurements are null. A failed
+arm keeps its nonzero exit status and evidence. Share only the reviewed
+receipt on [#261](https://github.com/PranavMishra28/kryn/issues/261).
+Keep `runner.log`, trial logs and trajectories private.
