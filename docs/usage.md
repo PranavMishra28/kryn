@@ -130,6 +130,7 @@ Run these commands in **Terminal**, outside the KRYN interface:
 | `kryn --web` | Open the graphical companion alongside the guarded terminal. |
 | `kryn --continue` | Open the latest saved session in this project. |
 | `kryn --session SESSION_ID` | Open a specific saved session belonging to this project. |
+| `kryn bench --share` | Run the guarded protocol smoke and print a Markdown summary for a hardware report. |
 | `kryn status` | Inspect host memory pressure, runtime, owner session and background improvement state. |
 | `kryn doctor` | Check configuration, dependencies, runtime health and tool connections. A stopped server is reported as unavailable; launching KRYN starts it. |
 | `kryn doctor --deep` | Also verify installed model and browser dependency files; slower, without inference. |
@@ -151,6 +152,8 @@ Package updates with unchanged client code preserve distinct backups for each pr
 Direct client deployment refuses to pair new client files with a different configured OpenCode plugin path. The verified package installer from **First installation** can update an unchanged older owned config transactionally. If that installer reports a customized config, review and restore the last owned config before retrying; it will not overwrite your changes.
 
 The interactive launcher can start after three valid normal or warning-level memory samples. During a session it records warnings without interrupting work while swap stays within its 512 MiB growth budget. Critical pressure, excess swap growth, missing telemetry, or a changed model-server listener still stop the session; oMLX's model-process ceiling remains active. The stricter `kryn bench` preflight still requires three normal samples. If memory protection stops a session, KRYN retains the native session and completed file writes and stops its verified idle model server to release memory. Check `kryn status` and run `kryn --continue` from the same project once pressure is noncritical; the server starts automatically. If search or browser services are unavailable, local coding can still launch; inspect their connection status with `kryn doctor`.
+
+For a hardware report, copy only the Markdown block from `kryn bench --share`. It includes the current run's protocol result, hardware and software versions, context and memory limits, first-token times and swap use. First token means the earliest reasoning, content or tool delta in that case. Missing values appear as `n/a`. Keep the raw metrics and logs private. Plain `kryn bench` still prints the local metrics path.
 
 For sustained local inference, use a charger that can supply this Mac's normal load. During an occupied-host research run on the validation M4 Max, a connected 65 W adapter did not keep up and the battery fell to a recorded 15% stop. The memory guard does not detect inadequate charger wattage. Check macOS battery status before a long run; a short supervised session and a multi-hour benchmark have different power demands. See the [research checkpoint](../research/LOCAL_CAMPAIGN_2026-10-04.md) for the observed interruption.
 

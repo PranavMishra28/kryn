@@ -48,6 +48,7 @@ In your shell:
   kryn --continue              Resume this project's latest session
   kryn --session SESSION_ID    Resume a specific session in this project
   kryn --web                   Open the graphical companion; keep the terminal open
+  kryn bench --share          Run the protocol smoke and print a hardware report
   kryn doctor                 Check runtime, browser and search connections
   kryn report --brief         Short evidence summary for the latest project session
   kryn report                 Full native run diagnostics (add --session SESSION_ID)
@@ -841,6 +842,8 @@ def run(args, outcome):
             "--web is supported only for an interactive coding launch")
     require(not args.json_cli or command not in {"init", "doctor", "status", "stop", "bench"},
             "--json-cli is a scoped coding launch; start a new native session to use its current guidance")
+    share = getattr(args, "share", False) is True
+    require(not share or command == "bench", "--share is supported only by kryn bench")
     require(not args.deep or command == "doctor", "--deep is supported only by kryn doctor")
     if command == "init":
         return initialize(args)
@@ -886,7 +889,8 @@ def run(args, outcome):
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             health = {"healthy": False, "error": str(error)}
     else:
-        show_loading("Connecting local model")
+        if not share:
+            show_loading("Connecting local model")
         health = ensure_runtime()
         require(all(type(health.get(k)) is int and health[k] == 0 for k in ("active_requests", "waiting_requests")),
                 "Local runtime is busy; wait for its existing work before launching KRYN")
@@ -912,10 +916,14 @@ def run(args, outcome):
                                   "mcp": mcp, "scope": "Configuration and dependency checks; generation and browser interactions are not run."}, indent=2))
                 return 0 if health["healthy"] and memory["pressure"] == "normal" and all(v.get("status") == "connected" for v in mcp.values()) else 1
             if command == "bench":
-                print("Running guarded protocol smoke; this is not the full coding evaluation suite.", flush=True)
                 executable = [sys.executable, "-E", "-B", str(PROJECT / "tools/protocol_probe.py"),
                               "--base-url", RUNTIME, "--model", MODEL_ID, "--runs-dir", str(ROOT / "runs"),
                               "--mode", "smoke", "--max-tokens", "1024", "--timeout", "180"]
+                if share:
+                    executable.extend(["--share", dependencies["chrome"], dependencies["chrome_compatibility"],
+                                       str(health["max_model_len"]), str(health["model_memory_max"])])
+                else:
+                    print("Running guarded protocol smoke; this is not the full coding evaluation suite.", flush=True)
             else:
                 unavailable = sorted(name for name, state in mcp.items() if state.get("status") != "connected")
                 if unavailable:
@@ -1015,6 +1023,7 @@ def main(argv=None):
     parser.add_argument("--node", type=Path, help="init only: native Node executable")
     parser.add_argument("--uv", type=Path, help="init only: uv executable")
     parser.add_argument("--self-check", action="store_true", help="offline validator checks; no services or inference")
+    parser.add_argument("--share", action="store_true", help="bench only: print a shareable Markdown summary")
     parser.add_argument("--deep", action="store_true", help="doctor only: rehash every pinned model file (slow; no inference)")
     parser.add_argument("--json-cli", action="store_true", help="apply validated workflow guidance for JSON command-line programs in new native sessions")
     parser.add_argument("--web", "--gui", action="store_true", help="open the local graphical companion; keep the terminal running and use /web for its login credentials")

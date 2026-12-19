@@ -12,6 +12,7 @@ import http.client
 import ipaddress
 import json
 import mimetypes
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -489,8 +490,72 @@ def self_check():
     print("Offline self-check passed: endpoint restrictions, SSE/errors/tools, variants, owned cancellation and watcher cleanup.")
 
 
+def share_block(report, chrome, compatibility, context, ceiling):
+    """Format only allowlisted measurements from this run, never paths or raw responses."""
+    from context_probe import command, swap_bytes
+    try:
+        from kryn import __version__ as version
+    except ImportError:
+        version = None  # Source kit without the installed wheel.
+
+    def checked(value, pattern):
+        return value if isinstance(value, str) and re.fullmatch(pattern, value) else "n/a"
+
+    def field(value, *keys):
+        for key in keys:
+            if not isinstance(value, dict):
+                return None
+            value = value.get(key)
+        return value
+
+    def snapshot(when, key):
+        record = field(report, when, key)
+        if field(record, "exit_code") == 0:
+            text = field(record, "stdout")
+            if isinstance(text, str) and len(text) <= 256:
+                return text
+
+    def swap(when):
+        try:
+            value = swap_bytes(snapshot(when, "swap"))
+        except (ValueError, OverflowError):
+            value = None
+        return f"{value / 1024**2:g}" if value is not None and 0 <= value <= 2**50 else "n/a"
+
+    def gib(value):
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,15}(?:\.[0-9]{1,6})?", value):
+            return f"{float(value) / 1024**3:g}"
+        return "n/a"
+
+    def first(case):
+        clocks = field(report, "cases", case, "metrics", "first_seconds")
+        times = [field(clocks, key) for key in ("reasoning", "content", "tool")]
+        valid = [t for t in times if type(t) in (int, float) and 0 <= t <= 180]
+        return f"{min(valid):.3f}" if valid else "n/a"
+
+    chip = checked(command(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]),
+                   r"Apple M[0-9]{1,2}(?: Pro| Max| Ultra)?")
+    macos = checked(command(["/usr/bin/sw_vers", "-productVersion"]), r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}")
+    version = checked(version, r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}")
+    chrome = checked(chrome, r"[0-9]{1,6}(?:\.[0-9]{1,6}){3}")
+    compatibility = checked(compatibility, r"tested|newer|unsupported")
+    context = checked(context, r"[0-9]{1,9}")
+    memory = gib(snapshot("memory_before", "physical_bytes"))
+    passed = report.get("protocol_pass") is True
+    return "\n".join([
+        f"**KRYN {version} bench** · {chip} · {memory} GiB · macOS {macos}",
+        f"- Chrome {chrome} (chrome_compatibility: {compatibility})",
+        f"- Context: {context} tokens · oMLX ceiling: {gib(ceiling)} GiB",
+        f"- protocol_pass: {passed}",
+        f"- First token (s): fast {first('stream-fast')}, thinking {first('stream-think')}, "
+        f"tool {first('tool-first')}, tool replay {first('tool-replay')}",
+        f"- Swap (MiB): {swap('memory_before')} → {swap('memory_after')}",
+    ])
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--share", nargs=4, help=argparse.SUPPRESS)
     p.add_argument("--self-check", action="store_true")
     p.add_argument("--base-url", help="Defaults to the installed KRYN runtime, or port 8000 for a standalone probe")
     p.add_argument("--model")
@@ -539,7 +604,10 @@ def main():
     finally:
         report["memory_after"] = memory_snapshot()
         save_json(folder / "metrics.json", report)
-    print(json.dumps({"protocol_pass": report["protocol_pass"], "metrics": str((folder / "metrics.json").resolve())}))
+    if args.share:
+        print(share_block(report, *args.share))
+    else:
+        print(json.dumps({"protocol_pass": report["protocol_pass"], "metrics": str((folder / "metrics.json").resolve())}))
     return 0 if report["protocol_pass"] else 1
 
 

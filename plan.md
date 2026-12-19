@@ -8,6 +8,8 @@ OpenCode 2.0.10 owns sessions, agents, models, permissions, tools and the termin
 
 The next installation profile uses loopback port 18000 for oMLX. Source-kit profiles can select another port. See [runtime setup and troubleshooting](docs/usage.md#maintenance-and-troubleshooting).
 
+The source checkout adds a [shareable protocol smoke summary](docs/usage.md) for hardware reports. It does not change the qualification gates.
+
 ## Released supervised gates
 
 The [final receipt](evals/history/2026-10-02-v1-final-qualification.json) is source and wheel bound. Raw private traces are retained outside Git. These outcomes include independent checks; model completion prose is never acceptance evidence.
