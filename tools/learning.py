@@ -334,6 +334,9 @@ def selection_plan(revision):
 
 def decide(rows, *, protected_complete=False):
     """Frozen engineering gate; never pretend this small sample is statistical proof."""
+    # An interrupted receipt is retained for diagnosis, but does not represent
+    # an arm in the frozen comparison. The worker reruns that arm on resume.
+    rows = [row for row in rows if not row.get("interrupted")]
     selection = [row for row in rows if row["split"] == "selection"]
     expected = len(FAMILIES) * POLICY["pairs_per_family"] * 2
     if len(selection) < expected:
@@ -740,7 +743,7 @@ def native_turn(directory, config, workspace, prompt, champion, seconds, *, refl
 def _native_turn(directory, config, workspace, prompt, champion, seconds, *, reflection=False, telemetry):
     """One genuine native session; no custom tool/agent loop."""
     from native_client import NativeServer, BINARY, background_boundary
-    from context_probe import ResourceGuard, resources, summarize_resources
+    from context_probe import ResourceGuard, resources, summarize_resources, telemetry_ready
     model_id = config["providers"]["local"]["models"]["qwen"]["modelID"]
     reference, variant = configured_reference(config)
     if reflection:
@@ -761,6 +764,13 @@ def _native_turn(directory, config, workspace, prompt, champion, seconds, *, ref
     result = {"passed": False, "native_completed": False, "seconds": 0, "conditions_verified": False,
               "cache_matched": False, "reason": "incomplete", "text": "", "requests": []}
     guard = ResourceGuard(512 * 1024**2, 2)
+    def resource_stop(sample, *, preflight=False):
+        # Capture identity before check() updates the guard's listener PID.
+        trusted = telemetry_ready(sample) and guard.pid in (None, sample["listener_processes"][0]["pid"])
+        if guard.check(sample) or (preflight and sample.get("pressure_level") != 1):
+            return "resource_guard" if trusted else "unverified_resources"
+        return None
+
     samples = []
     telemetry["samples"] = samples
     model_output = config["providers"]["local"]["models"]["qwen"].get("limit", {}).get("output", 4096)
@@ -778,10 +788,15 @@ def _native_turn(directory, config, workspace, prompt, champion, seconds, *, ref
                 variant_config.setdefault("body", {})["max_tokens"] = token_limit
         state._write_new(logs / "requested-config.json", effective)
         for n in range(3):
-            if foreground_requested(directory): raise RuntimeError("Background preflight yielded")
+            if foreground_requested(directory):
+                if reflection: raise RuntimeError("Background preflight yielded")
+                return {**result, "reason": "foreground_yield", "seconds": round(time.monotonic() - started, 3)}
             sample = resources(RUNTIME)
             samples.append(sample)
-            if guard.check(sample) or sample.get("pressure_level") != 1:
+            stop = resource_stop(sample, preflight=True)
+            if stop:
+                if not reflection and stop == "resource_guard":
+                    return {**result, "reason": "resource_guard", "seconds": round(time.monotonic() - started, 3)}
                 raise RuntimeError("Learning resource preflight failed")
             if n < 2: time.sleep(2)
         with NativeServer(workspace, effective, log=logs / "native.log", background={"dependencies": dependencies, "inference_port": relay.port, "cancel": lambda: foreground_requested(directory)}) as server:
@@ -804,8 +819,9 @@ def _native_turn(directory, config, workspace, prompt, champion, seconds, *, ref
                         interrupted = True; break
                     if now >= next_sample:
                         sample = resources(RUNTIME); samples.append(sample)
-                        if guard.check(sample):
-                            result["reason"] = "resource_guard"; interrupted = True; break
+                        stop = resource_stop(sample)
+                        if stop:
+                            result["reason"] = stop; interrupted = True; break
                         next_sample = now + 2
                         size = sum(p.stat().st_size for p in Path(workspace).rglob("*") if p.is_file() and not p.is_symlink())
                         if size > 64 * 1024**2:
@@ -925,7 +941,10 @@ def run_case(directory, config, case, champion, seconds, turn):
         result = {"passed": False, "native_completed": False, "conditions_verified": False,
                   "reason": "infrastructure_" + type(error).__name__, "seconds": round(time.monotonic() - started, 3)}
     finally: charge(directory, started)
+    reason = result.get("reason")
+    interrupted = reason in {"foreground_yield", "timeout", "resource_guard", "disk_budget", "output_budget"}
     row = {**case, **{k: result.get(k) for k in ("passed", "native_completed", "conditions_verified", "cache_matched", "reason", "seconds")},
+           "interrupted": interrupted,
            "profile_sha256": digest(config), "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
            "initial_source_sha256": hashlib.sha256(source.encode()).hexdigest(), "champion_revision": champion["revision"],
            "request_metadata_sha256": digest(result.get("requests", []))}
@@ -933,16 +952,24 @@ def run_case(directory, config, case, champion, seconds, turn):
     return row
 
 
+def _completed_trial_count(rows):
+    """Count only settled trial receipts, leaving interrupted rows resumable."""
+    return sum(not row.get("interrupted") for row in rows)
+
+
 def monitor_champion(directory, config, turn):
     """Two failures trigger two real paired disposable probes, never direct rollback."""
     base = root(directory)
     champion = _champion(directory)
-    if champion == BASELINE: return
+    probe = read(base / "monitor.json")
+    if champion == BASELINE:
+        # A rollback may have committed before its pending probe was cleared.
+        if probe is not None: put(base / "monitor.json", None)
+        return
     seen = set(read(base / "monitor-consumed.json", []))
     observed = [event for event in events(directory) if event["champion_revision"] == champion["revision"]
                 and event["family"] == "json_cli"
                 and event["task_id"] not in seen and (event["check_failures"] or event["tool_errors"])]
-    probe = read(base / "monitor.json")
     if probe is None:
         if len(observed) < 2: return
         version = state._load(base / "versions" / (champion["revision"] + ".json"))
@@ -951,10 +978,14 @@ def monitor_champion(directory, config, turn):
         put(base / "monitor.json", probe)
     if probe["revision"] != champion["revision"] or probe["profile_sha256"] != digest(config):
         record_decision(directory, champion["revision"], "defer", "monitor_conditions_changed")
+        # Do not pin the worker to a probe created under an obsolete champion
+        # or profile. Its observations remain available and will seed a fresh
+        # probe on the next worker run.
+        put(base / "monitor.json", None)
         return
     plan = [{"family": "collections", "repeat": n, "arm": arm, "split": "monitor"}
             for n in range(2) for arm in (("previous", "current") if n == 0 else ("current", "previous"))]
-    for case in plan[len(probe["rows"]):]:
+    for case in plan[_completed_trial_count(probe["rows"]):]:
         remaining = POLICY["day_seconds"] - budget(directory)["seconds"]
         if remaining < 15 or foreground_requested(directory) or not power_ready():
             record_decision(directory, champion["revision"], "defer", "monitor_budget_or_foreground")
@@ -962,7 +993,9 @@ def monitor_champion(directory, config, turn):
         selected = champion if case["arm"] == "current" else probe["previous"]
         row = run_case(directory, config, case, selected, min(POLICY["trial_seconds"], remaining), turn)
         probe["rows"].append(row); put(base / "monitor.json", probe)
-        if row["reason"] == "foreground_yield": return
+        if row.get("interrupted"):
+            record_decision(directory, champion["revision"], "defer", "monitor_trial_interrupted")
+            return
     pairs = []
     for repeat in range(2):
         arms = {row["arm"]: row for row in probe["rows"] if row["repeat"] == repeat}
@@ -1038,11 +1071,11 @@ def worker(directory, config, *, turn=native_turn):
                 if candidate["profile_sha256"] != digest(config):
                     record_decision(directory, candidate["revision"], "defer", "profile_changed_new_comparison_required")
                     put(base / "queue.json", queue[1:]); return
-                for case in candidate["plan"]["trials"][len(candidate["rows"]):]:
+                for case in candidate["plan"]["trials"][_completed_trial_count(candidate["rows"]):]:
                     allowance = budget(directory)
                     remaining = POLICY["day_seconds"] - allowance["seconds"]
                     if foreground_requested(directory) or remaining < 15 or not power_ready():
-                        record_decision(directory, candidate["revision"], "defer", "foreground_or_resource_budget", completed_trials=len(candidate["rows"])); return
+                        record_decision(directory, candidate["revision"], "defer", "foreground_or_resource_budget", completed_trials=_completed_trial_count(candidate["rows"])); return
                     if case["split"] == "protected":
                         decision, reason = decide(candidate["rows"])
                         if decision != "defer" or reason != "protected_checks_required":
@@ -1058,8 +1091,8 @@ def worker(directory, config, *, turn=native_turn):
                     champion = candidate["champion"] if case["arm"] == "baseline" else {k: candidate[k] for k in ("revision", "instructions")}
                     row = run_case(directory, config, case, champion, min(POLICY["trial_seconds"], remaining), turn)
                     candidate["rows"].append(row); put(base / "queue.json", queue)
-                    if row.get("reason") == "foreground_yield":
-                        record_decision(directory, candidate["revision"], "defer", "foreground_yield", completed_trials=len(candidate["rows"])); return
+                    if row.get("interrupted"):
+                        record_decision(directory, candidate["revision"], "defer", "trial_interrupted", completed_trials=_completed_trial_count(candidate["rows"])); return
                 decision, reason = decide(candidate["rows"], protected_complete=True)
                 if decision == "accept": promote(directory, candidate, candidate["rows"])
                 else: record_decision(directory, candidate["revision"], decision, reason, rows_sha256=digest(candidate["rows"]))

@@ -679,5 +679,73 @@ class LearningTests(unittest.TestCase):
         adapter.assert_not_called()
         self.assertEqual(learning.active_champion(self.state,scope='disposable_json_cli')['revision'],candidate['revision'])
 
+    def test_only_explicit_preflight_interruptions_resume(self):
+        import context_probe
+        config = {'model': 'local/qwen', 'providers': {'local': {'settings': {}, 'models': {
+            'qwen': {'modelID': 'test'}}}}, 'plugins': [{'options': {'champion': learning.BASELINE}}]}
+        case = {'family': 'collections', 'repeat': 0, 'arm': 'current', 'split': 'monitor'}
+        sample = {'pressure_level': 4, 'swap_used_bytes': 0, 'listener_processes': [{'pid': 42, 'rss_bytes': 1}]}
+        with patch.object(learning, 'InferenceRelay') as relay, patch.object(native_client, 'NativeServer') as server, \
+             patch.object(context_probe, 'resources', return_value=sample) as resources, \
+             patch.object(learning, 'foreground_requested', return_value=True) as foreground:
+            relay.return_value.__enter__.return_value = SimpleNamespace(port=19876, records=[])
+            def trial():
+                return learning.run_case(self.state, config, case, learning.BASELINE, 60, learning.native_turn)
+            yielded = trial()
+            resources.assert_not_called()
+            foreground.return_value = False
+            pressure = trial()
+            resources.return_value = {}
+            missing = trial()
+            normal = {**sample, 'pressure_level': 1}
+            with patch.object(learning.time, 'sleep'):
+                resources.side_effect = [normal, {**normal, 'swap_used_bytes': 600 * 1024**2}]
+                swap = trial()
+                resources.side_effect = [normal, {**sample, 'listener_processes': [{'pid': 43, 'rss_bytes': 1}]}]
+                changed = trial()
+            server.assert_not_called()
+        self.assertEqual((swap['reason'], swap['interrupted']), ('resource_guard', True))
+        self.assertEqual((changed['reason'], changed['interrupted']), ('infrastructure_RuntimeError', False))
+        self.assertEqual((missing['reason'], missing['interrupted']), ('infrastructure_RuntimeError', False))
+        with self.subTest('foreground'):
+            self.assertEqual((yielded['reason'], yielded['interrupted']), ('foreground_yield', True))
+        with self.subTest('pressure'):
+            self.assertEqual((pressure['reason'], pressure['interrupted']), ('resource_guard', True))
+
+    def test_rollback_to_baseline_discards_pending_monitor_without_consuming_observations(self):
+        candidate = self.candidate()
+        learning.promote(self.state, candidate, self.rows())
+        base = learning.root(self.state)
+        learning.put(base / 'monitor.json', {'revision': candidate['revision'], 'profile_sha256': learning.digest({}),
+                                             'previous': learning.BASELINE, 'observations': ['a' * 64], 'rows': []})
+        learning.rollback(self.state, candidate['revision'], [dict(previous_passed=True, current_passed=False)] * 2)
+        adapter = MagicMock()
+        learning.monitor_champion(self.state, {}, adapter)
+        adapter.assert_not_called()
+        self.assertIsNone(learning.read(base / 'monitor.json'))
+        self.assertEqual(learning.read(base / 'monitor-consumed.json', []), [])
+        self.assertEqual(learning.read(base / 'last-decision.json')['decision'], 'rollback')
+
+    def test_interrupted_trial_receipt_is_resumable_and_excluded_from_decision(self):
+        case = {'family': 'collections', 'repeat': 0, 'arm': 'candidate', 'split': 'selection'}
+        def interrupted(*args, **kwargs):
+            return {'passed': False, 'native_completed': False,
+                    'conditions_verified': False, 'reason': 'timeout', 'seconds': 1}
+        row = learning.run_case(self.state, {}, case, learning.BASELINE, 1, interrupted)
+        self.assertTrue(row['interrupted'])
+        self.assertEqual(learning._completed_trial_count([row]), 0)
+        self.assertEqual(learning.decide([row]), ('defer', 'insufficient_repeated_pairs'))
+
+    def test_stale_monitor_probe_is_cleared_for_fresh_observations(self):
+        candidate = self.candidate(); learning.promote(self.state, candidate, self.rows())
+        base = learning.root(self.state)
+        learning.put(base / 'monitor.json', {'revision': 'f' * 64,
+                                             'profile_sha256': 'e' * 64,
+                                             'previous': learning.BASELINE, 'observations': [], 'rows': []})
+        adapter = MagicMock()
+        learning.monitor_champion(self.state, {}, adapter)
+        self.assertIsNone(learning.read(base / 'monitor.json'))
+        adapter.assert_not_called()
+
 
 if __name__ == '__main__': unittest.main()
